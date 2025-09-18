@@ -18,7 +18,7 @@ os.environ["HTTPS_PROXY"] = "http://192.168.0.126:10809"
 
 class BaseRAGMetric:
     """RAG评价指标基类，定义所有可能的输入参数"""
-    def __init__(self, api_key):
+    def __init__(self, api_key=""):
         self.api_key = api_key
         # 定义所有可能的输入字段
         self.user_question = None
@@ -313,33 +313,37 @@ class AnswerRelevancyMetric(BaseRAGMetric):
         self.repetitions = 3  # 固定3轮重复（并行执行）
         self.relevance_scores = []  # 保存所有轮次详细结果
 
-    def _build_prompt(self, theory_content, expert_answer, template_num):
-        """生成双模板提示词（逻辑不变，复用原有实现）"""
+    def _build_prompt(self, theory_content, history_context, template_num):
+        """生成双模板提示词，评估心理学理论与对话中单一人群问题的关联度"""
         template_1 = f"""### 指令
-            你是一名世界级专家，职责是评估“上下文（Context）”对回答“问题（Question）”的关联度得分。
-            任务：判断上下文是否包含回答问题所需的恰当信息，仅依赖上下文和问题中的信息，不使用先验知识。
+            你是一名家庭心理顾问，职责是评估“心理学理论（Theory）”与“用户对话记录（History）”中核心问题的关联度得分。
+            任务：先识别对话中用户关注的核心人群（孩子或家长自身），再从问题表现、核心困扰、行为特征、情绪反应等维度，判断理论是否能解释该人群的问题，仅依赖提供的理论和对话内容，不使用额外知识。
             评分规则：
-            0. 上下文无任何相关信息→输出0；
-            1. 上下文含部分相关信息→输出1；
-            2. 上下文含有效相关信息（无论完整性）→输出2。
+            0. 理论与对话中核心人群的问题无任何关联→输出0；
+            1. 理论与核心人群的部分问题有关联（能解释个别方面）→输出1；
+            2. 理论与核心人群的核心问题高度关联（能解释主要困扰和关键表现）→输出2。
 
-            ### 问题：{expert_answer}
-            ### 上下文：{theory_content}  
+            ### 心理学理论：{theory_content}
+            ### 用户对话记录（含核心问题描述）：
+            {history_context}  
 
             ### 输出要求：
             1. 仅返回JSON，含唯一字段"score"（值为0/1/2）；
             2. 无任何额外内容，不解释。
             """
 
-        template_2 = f"""作为关联度评估专家，我的任务是基于“上下文（Context）”与“问题（Question）”的内容，判断上下文对回答问题的支持程度。
+        template_2 = f"""作为亲子心理评估专家，我的任务是基于“心理学理论（Theory）”与“用户对话记录（History）”，
+            先明确对话中用户聚焦的对象（孩子或家长自身），再从问题本质、核心诉求、行为模式、情绪表现等维度，
+            判断理论对该对象问题的解释力。
             评估规则：
-            - 无相关信息→得分0；
-            - 部分相关信息→得分1；
-            - 有效相关信息（无需完整）→得分2；
-            仅用上下文和问题中的信息，不依赖其他知识。
+            - 无关联：理论无法解释对话中核心对象（孩子或家长）的问题→得分0；
+            - 部分关联：理论能解释核心对象的部分问题表现→得分1；
+            - 高度关联：理论能有效解释核心对象的核心问题及关键特征→得分2；
+            仅用提供的理论和对话记录进行评估，不依赖其他知识。
 
-            ### 问题：{expert_answer}
-            ### 上下文：{theory_content}  
+            ### 心理学理论：{theory_content}
+            ### 用户对话记录（含核心问题描述）：
+            {history_context}  
 
             ### 输出要求：
             1. 严格返回JSON格式，仅含"score"字段（值为0/1/2）；
@@ -385,8 +389,8 @@ class AnswerRelevancyMetric(BaseRAGMetric):
         """
         rep_start = time.time()
         # 1. 生成双模板提示词
-        prompt1 = self._build_prompt(first_theory, self.expert_answer, template_num=1)
-        prompt2 = self._build_prompt(first_theory, self.expert_answer, template_num=2)
+        prompt1 = self._build_prompt(first_theory, self.history_context, template_num=1)
+        prompt2 = self._build_prompt(first_theory, self.history_context, template_num=2)
 
         # 2. 并行调用双模板API（关键优化：避免串行等待两个API）
         resp1, resp2 = await asyncio.gather(
@@ -409,8 +413,8 @@ class AnswerRelevancyMetric(BaseRAGMetric):
             "template2_score": score2,
             "round_final_score": rep_final_score,
             "theory_content_abbr": theory_abbr,
-            "expert_answer_abbr": self.expert_answer[:100] + "..." if len(
-                self.expert_answer) > 100 else self.expert_answer,
+            "history_context_abbr": self.history_context[:100] + "..." if len(
+                self.history_context) > 100 else self.history_context,
             "time_cost": time_cost
         }
 
@@ -422,8 +426,8 @@ class AnswerRelevancyMetric(BaseRAGMetric):
         3. 收集结果并整理。
         """
         # 1. 基础校验（与原逻辑一致）
-        if not self.retrieved_top5 or not self.expert_answer:
-            raise ValueError("必须先设置retrieved_top5和expert_answer")
+        if not self.retrieved_top5 or not self.history_context:
+            raise ValueError("必须先设置retrieved_top5和history_context")
 
         first_theory = self.retrieved_top5[0].get("theory_content", "").strip()
         if not first_theory:
@@ -479,6 +483,7 @@ async def process_answer_relevance_excel(input_excel: str, output_excel: str):
         question = row.get("问题", "")
         expert_answer = row.get("专家模型给出的包含理论的回答", "")
         retrieved_top5_str = row.get("返回的top_5理论", "")
+        history_context = row.get("历史对话记录(不含专家模型包含理论的回答)", "")
 
         try:
             # 解析Top5理论（与原逻辑一致）
@@ -492,7 +497,7 @@ async def process_answer_relevance_excel(input_excel: str, output_excel: str):
 
             # 2. 调用异步compute（关键修改：用await执行异步计算）
             answer_relevancy_metric.set_inputs(
-                expert_answer=expert_answer,
+                history_context=history_context,
                 retrieved_top5=retrieved_top5
             )
             start_time = time.time()
@@ -508,7 +513,7 @@ async def process_answer_relevance_excel(input_excel: str, output_excel: str):
                 "类别": category,
                 "选择类别": select_category,
                 "问题": question,
-                "专家模型给出的包含理论的答案": expert_answer,
+                "历史对话": history_context,
                 "返回的top_5理论": retrieved_top5_str,
                 "answer_relevance_score": score,
                 "answer_relevance_details": json.dumps(
@@ -611,15 +616,15 @@ async def process_context_precision_excel(input_excel: str, output_excel: str):
 if __name__ == "__main__":
     start_time = time.time()
 
-    input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
-    output_excel = "../output/context_precision_metric_to_history.xlsx"
-    #计算并存储context_precision参数
-    asyncio.run(process_context_precision_excel(input_excel, output_excel))
-    end_time = time.time()
-    print(f"共花费时间{end_time - start_time}")
-    # input_excel = "../history_record/类别与对应问题_with_history_with_top5.xlsx"
-    # output_excel = "../output/answer_relevance_metric_version1.xlsx"
-    # # 计算并存储context_precision参数
-    # asyncio.run(process_answer_relevance_excel(input_excel, output_excel))
+    # input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
+    # output_excel = "../output/context_precision_metric_to_history.xlsx"
+    # #计算并存储context_precision参数
+    # asyncio.run(process_context_precision_excel(input_excel, output_excel))
     # end_time = time.time()
     # print(f"共花费时间{end_time - start_time}")
+    input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
+    output_excel = "../output/answer_relevance_metric_to_history.xlsx"
+    # 计算并存储context_precision参数
+    asyncio.run(process_answer_relevance_excel(input_excel, output_excel))
+    end_time = time.time()
+    print(f"共花费时间{end_time - start_time}")

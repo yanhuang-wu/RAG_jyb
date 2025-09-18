@@ -316,41 +316,46 @@ class AnswerRelevancyMetric(BaseRAGMetric):
     def _build_prompt(self, theory_content, history_context, template_num):
         """生成双模板提示词，评估心理学理论与对话中单一人群问题的关联度"""
         template_1 = f"""### 指令
-            你是一名家庭心理顾问，职责是评估“心理学理论（Theory）”与“用户对话记录（History）”中核心问题的关联度得分。
-            任务：先识别对话中用户关注的核心人群（孩子或家长自身），再从问题表现、核心困扰、行为特征、情绪反应等维度，判断理论是否能解释该人群的问题，仅依赖提供的理论和对话内容，不使用额外知识。
-            评分规则：
-            0. 理论与对话中核心人群的问题无任何关联→输出0；
-            1. 理论与核心人群的部分问题有关联（能解释个别方面）→输出1；
-            2. 理论与核心人群的核心问题高度关联（能解释主要困扰和关键表现）→输出2。
+                你是一名家庭家庭心理顾问，职责是评估“心理学理论（Theory）”与“用户对话记录（History）”中核心问题的关联度得分及原因。
+                任务：先识别对话中用户关注的核心人群（孩子或家长自身），再从问题表现、核心困扰、行为特征、情绪反应等维度，判断理论是否能解释该人群的问题，仅依赖提供的理论和对话内容，不使用额外知识。
+                评分规则：
+                0. 理论与对话中核心人群的问题无任何关联→输出0；
+                0.5. 理论与核心人群的部分问题有关联（能解释个别方面）→输出0.5；
+                1. 理论与核心人群的核心问题高度关联（能解释主要困扰和关键表现）→输出1。
 
-            ### 心理学理论：{theory_content}
-            ### 用户对话记录（含核心问题描述）：
-            {history_context}  
+                ### 心理学理论：{theory_content}
+                ### 用户对话记录（含核心问题描述）：
+                {history_context}  
 
-            ### 输出要求：
-            1. 仅返回JSON，含唯一字段"score"（值为0/1/2）；
-            2. 无任何额外内容，不解释。
-            """
+                ### 输出要求：
+                1. 仅返回JSON，含两个字段：
+                   - "score"：值为0/0.5/1（关联度得分）；
+                   - "reason"：简要说明判断依据（需包含核心人群识别、理论与问题的匹配维度分析）；
+                2. 无任何额外内容，严格遵循JSON格式。
+                    """
 
         template_2 = f"""作为亲子心理评估专家，我的任务是基于“心理学理论（Theory）”与“用户对话记录（History）”，
-            先明确对话中用户聚焦的对象（孩子或家长自身），再从问题本质、核心诉求、行为模式、情绪表现等维度，
-            判断理论对该对象问题的解释力。
-            评估规则：
-            - 无关联：理论无法解释对话中核心对象（孩子或家长）的问题→得分0；
-            - 部分关联：理论能解释核心对象的部分问题表现→得分1；
-            - 高度关联：理论能有效解释核心对象的核心问题及关键特征→得分2；
-            仅用提供的理论和对话记录进行评估，不依赖其他知识。
+                先明确对话中用户聚焦的对象（孩子或家长自身），再从问题本质、核心诉求、行为模式、情绪表现等维度，
+                判断理论对该对象问题的解释力并说明原因。
+                评估规则：
+                - 无关联：理论无法解释对话中核心对象（孩子或家长）的问题→得分0；
+                - 部分关联：理论能解释核心对象的部分问题表现→得分0.5；
+                - 高度关联：理论能有效解释核心对象的核心问题及关键特征→得分1；
+                仅用提供的理论和对话记录进行评估，不依赖其他知识。
 
-            ### 心理学理论：{theory_content}
-            ### 用户对话记录（含核心问题描述）：
-            {history_context}  
+                ### 心理学理论：{theory_content}
+                ### 用户对话记录（含核心问题描述）：
+                {history_context}  
 
-            ### 输出要求：
-            1. 严格返回JSON格式，仅含"score"字段（值为0/1/2）；
-            2. 不添加任何解释或多余字符。
-            """
+                ### 输出要求：
+                1. 严格返回JSON格式，含两个字段：
+                   - "score"：值为0/0.5/1（关联度得分）；
+                   - "reason"：简要说明判断依据（需包含核心对象识别、理论与问题的匹配分析）；
+                2. 不添加任何解释或多余字符，确保JSON格式正确。
+                """
 
         return template_1 if template_num == 1 else template_2
+
 
     def _average_two_scores(self, score1, score2):
         """双模板得分融合（同步数值计算，无需修改）"""
@@ -373,10 +378,18 @@ class AnswerRelevancyMetric(BaseRAGMetric):
                 raise ValueError(f"模板{template_num}响应缺少'score'字段")
 
             score = resp_json["score"]
-            if score not in (0, 1, 2):
-                raise ValueError(f"模板{template_num}得分无效（需0/1/2），实际为{score}")
+            if score not in (0, 0.5, 1):
+                raise ValueError(f"模板{template_num}得分无效（需0/1/0.5），实际为{score}")
 
-            return score
+            # 2. 新增：校验并提取reason字段
+            if "reason" not in resp_json:
+                raise ValueError(f"模板{template_num}响应缺少'reason'字段")
+            reason = resp_json["reason"].strip()
+            if not reason:
+                raise ValueError(f"模板{template_num}的reason为空字符串")
+
+            # 3. 返回score和reason的字典（替代原有仅返回score）
+            return {"score": score,"reason": reason}
         except Exception as e:
             raise ValueError(f"第{rep_num}轮模板{template_num}解析失败：{str(e)}") from e
 
@@ -399,18 +412,23 @@ class AnswerRelevancyMetric(BaseRAGMetric):
         )
 
         # 3. 解析双模板得分
-        score1 = await self._parse_score(resp1, template_num=1, rep_num=rep_num)
-        score2 = await self._parse_score(resp2, template_num=2, rep_num=rep_num)
+        result1 = await self._parse_score(resp1, template_num=1, rep_num=rep_num)  # 含score1+reason1
+        result2 = await self._parse_score(resp2, template_num=2, rep_num=rep_num)  # 含score2+reason2
+        score1, reason1 = result1["score"], result1["reason"]
+        score2, reason2 = result2["score"], result2["reason"]
 
         # 4. 融合得分并生成轮次记录
         rep_final_score = self._average_two_scores(score1, score2)
         time_cost = round(time.time() - rep_start, 2)
         print(f"第{rep_num}轮计算完成，耗时：{time_cost}秒")
 
+        # 5. 【关键修改】返回的轮次记录中新增template1_reason和template2_reason
         return {
             "repetition": rep_num,
             "template1_score": score1,
+            "template1_reason": reason1,  # 新增：模板1的reason
             "template2_score": score2,
+            "template2_reason": reason2,  # 新增：模板2的reason
             "round_final_score": rep_final_score,
             "theory_content_abbr": theory_abbr,
             "history_context_abbr": self.history_context[:100] + "..." if len(

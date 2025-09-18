@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="WebServers">
+    <option name="servers">
+      <webServer id="41a271fd-8ec5-4766-925a-449e2c3d91f6" name="jiayubao">
+        <fileTransfer accessType="SFTP" host="192.168.0.141" port="22" sshConfigId="40cc90bc-55dd-4c35-9d45-1fde4c8e5ef0" sshConfig="ubuntu@192.168.0.141:22 password">
+          <advancedOptions>
+            <advancedOptions dataProtectionLevel="Private" keepAliveTimeout="0" passiveMode="true" shareSSLContext="true" />
+          </advancedOptions>
+        </fileTransfer>
+      </webServer>
+    </option>
+  </component>
+</project>

@@ -6,15 +6,19 @@ import requests
 from typing import List, Dict, Optional
 import ast
 import os
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type,retry_if_result
 import numpy as np
 import asyncio
 import aiohttp
-from llm.llm import api_key
+from llm.llm import api_key,ali_api_key
 # 设置代理（根据你的代理类型选择http或socks5）
 # 如果是HTTP代理：
 os.environ["HTTP_PROXY"] = "http://192.168.0.126:10809"
 os.environ["HTTPS_PROXY"] = "http://192.168.0.126:10809"
+
+# 自定义判断函数：如果返回值是None则触发重试
+def is_none(result):
+    return result is None
 
 class BaseRAGMetric:
     """RAG评价指标基类，定义所有可能的输入参数"""
@@ -27,62 +31,112 @@ class BaseRAGMetric:
         self.expert_answer = None
         self.llm_answer = None
 
-    def set_inputs(self, user_question=None, history_context=None, retrieved_top5=None, expert_answer=None, llm_answer=None):
+    def set_inputs(self, user_question=None, history_context=None, retrieved_top5=None, expert_answer=None, llm_answer=None,model_name=None ):
         """设置指标计算所需的输入参数"""
         self.user_question = user_question
         self.history_context = history_context
         self.retrieved_top5 = retrieved_top5
         self.expert_answer = expert_answer
         self.llm_answer = llm_answer
+        self.model_name = model_name
 
     @retry(
         stop=stop_after_attempt(3),  # 最多重试3次
         wait=wait_exponential(multiplier=1, min=2, max=10),  # 重试间隔：2s → 4s → 8s（指数增长）
-        retry=retry_if_exception_type((  # 只对这些异常重试
-                aiohttp.ClientError,  # 网络相关错误（连接失败、超时等）
-                asyncio.TimeoutError,
-                ValueError  # 包含响应解析错误（如返回内容无效）
-        )),
+        retry=retry_if_exception_type((  # 原异常条件
+                    aiohttp.ClientError,
+                    asyncio.TimeoutError,
+                    ValueError
+            )) | retry_if_result(is_none),
         reraise=True  # 重试耗尽后抛出最终异常
     )
-    async def call_gpt5(self, prompt):
+    async def call_model(self, prompt):
         """
         模拟调用GPT-5 API（实际需替换为真实接口）
         参数: prompt-发给GPT-5的提示词
         返回: GPT-5的文本响应
         """
-        try:
-            PROXY_URL = "http://192.168.0.126:10809"
-            url = "https://api.openai.com/v1/responses"  # 假设GPT-5接口地址
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": api_key
-            }
-            payload = {
-                    "model": "gpt-5",
-                    "input": prompt,
-                    "reasoning": {
-                    "effort": "minimal"
-                    }
+        print(f'调用模型{self.model_name}')
+        if self.model_name == "gpt-4.1" or self.model_name == "gpt-5":
+            try:
+                PROXY_URL = "http://192.168.0.126:10809"
+                url = "https://api.openai.com/v1/responses"  # gpt-5接口
+                headers = {
+                    "Content-Type": "application/json",
+                    "Authorization": api_key
                 }
-            async with aiohttp.ClientSession() as session:
-                async with session.post(url, json=payload, headers=headers, timeout=30, proxy=PROXY_URL) as response:
-                    response.raise_for_status()  # 触发HTTP错误
-                    response_data = await response.json()  # 异步解析JSON
+                payload = {
+                        "model": self.model_name,
+                        "input": prompt,
+                        # "reasoning": {   #gpt5特有参数
+                        # "effort": "minimal"
+                        # }
+                    }
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(url, json=payload, headers=headers, timeout=30, proxy=PROXY_URL) as response:
+                        response.raise_for_status()  # 触发HTTP错误
+                        response_data = await response.json()  # 异步解析JSON
 
-            # 解析响应（逻辑与原代码一致）
-            for output_item in response_data.get("output", []):
-                if output_item.get("type") == "message":
-                    content_list = output_item.get("content", [])
-                    if content_list and content_list[0].get("type") == "output_text":
-                        return content_list[0].get("text", "").strip()
+                # 解析响应（逻辑与原代码一致）
+                for output_item in response_data.get("output", []):
+                    if output_item.get("type") == "message":
+                        content_list = output_item.get("content", [])
+                        if content_list and content_list[0].get("type") == "output_text":
+                            return content_list[0].get("text", "").strip()
 
-            # 若未找到有效内容，返回空或抛出异常
-            raise ValueError("未从响应中找到有效回答内容")
+                # 若未找到有效内容，返回空或抛出异常
+                raise ValueError("未从响应中找到有效回答内容")
 
-        except Exception as e:
-            print(f"GPT-5调用失败: {str(e)}")
-            return None
+            except Exception as e:
+                print(f"{self.model_name}调用失败: {str(e)}")
+                return None
+        elif self.model_name == "qwen-plus" or self.model_name == 'qwen3-max-preview':
+            try:
+                # 配置代理（如果需要）
+                PROXY_URL = "http://192.168.0.126:10809"  # 保持与原代码相同的代理配置
+
+                url = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+
+                # 构建请求头
+                headers = {
+                    "Content-Type": "application/json",
+                    "Authorization": ali_api_key  # qwen需要Bearer前缀
+                }
+
+                # 构建请求体（符合qwen的消息格式）
+                payload = {
+                    "model": self.model_name,
+                    "messages": [
+                        {"role": "user", "content": prompt}
+                    ],
+                    "extra_body": {"enable_thinking": False}  # qwen3系列需要的参数
+                }
+
+                # 异步发送请求
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                            url,
+                            json=payload,
+                            headers=headers,
+                            timeout=30,
+                            # proxy=PROXY_URL
+                    ) as response:
+                        response.raise_for_status()  # 触发HTTP错误
+                        response_data = await response.json()  # 异步解析JSON
+
+                # 解析qwen的响应结构
+                if response_data.get("choices"):
+                    for choice in response_data["choices"]:
+                        if choice.get("message") and choice["message"].get("content"):
+                            return choice["message"]["content"].strip()
+
+                # 若未找到有效内容，抛出异常
+                raise ValueError("未从响应中找到有效回答内容")
+
+            except Exception as e:
+                print(f"{self.model_name}调用失败: {str(e)}")
+                return None
+
 
 
 class ContextPrecisionMetric(BaseRAGMetric):
@@ -143,7 +197,7 @@ class ContextPrecisionMetric(BaseRAGMetric):
         """【异步】处理单个理论的相关性判定（逻辑与原代码一致，仅改为async）"""
         theory = theory_dict.get("theory_content", "").strip()
         prompt = self._build_prompt(theory, history_context)
-        response = await self.call_gpt5(prompt)  # 异步调用API
+        response = await self.call_model(prompt)  # 异步调用API
 
         # 以下异常处理和解析逻辑与原代码完全一致
         try:
@@ -300,12 +354,12 @@ class ContextPrecisionMetric(BaseRAGMetric):
         }
 
 
-class AnswerRelevancyMetric(BaseRAGMetric):
+class ContextRelevancyMetric(BaseRAGMetric):
     """
-    Answer Relevancy指标（异步并行版）：
+    Context Relevancy指标（异步并行版）：
     1. 3轮计算并行执行；
     2. 每轮内的双模板调用（模板1/模板2）并行执行；
-    3. 复用父类异步call_gpt5及重试机制。
+    3. 复用父类异步call_model5及重试机制。
     """
 
     def __init__(self):
@@ -328,11 +382,14 @@ class AnswerRelevancyMetric(BaseRAGMetric):
                 {history_context}  
 
                 ### 输出要求：
-                1. 仅返回JSON，含两个字段：
-                   - "score"：值为0/0.5/1（关联度得分）；
-                   - "reason"：简要说明判断依据（需包含核心人群识别、理论与问题的匹配维度分析）；
-                2. 无任何额外内容，严格遵循JSON格式。
-                    """
+                1. 只返回纯JSON内容，不添加任何额外文本（包括但不限于解释、说明、格式标记、注释等）。
+                2. JSON结构强制要求：
+                   - 仅包含两个字段："score"和"reason"
+                   - "score"的值必须是数字类型（0、0.5或1，不可用引号包裹）
+                   - "reason"的值必须是字符串类型（用双引号包裹）
+                3. 严格检查JSON语法：确保双引号使用正确、所有括号成对闭合、逗号分隔符位置正确，避免特殊字符导致格式错误。
+                4. 不符合上述要求的输出将被系统直接拒绝，请务必确保格式正确。
+                """
 
         template_2 = f"""作为亲子心理评估专家，我的任务是基于“心理学理论（Theory）”与“用户对话记录（History）”，
                 先明确对话中用户聚焦的对象（孩子或家长自身），再从问题本质、核心诉求、行为模式、情绪表现等维度，
@@ -348,10 +405,12 @@ class AnswerRelevancyMetric(BaseRAGMetric):
                 {history_context}  
 
                 ### 输出要求：
-                1. 严格返回JSON格式，含两个字段：
-                   - "score"：值为0/0.5/1（关联度得分）；
-                   - "reason"：简要说明判断依据（需包含核心对象识别、理论与问题的匹配分析）；
-                2. 不添加任何解释或多余字符，确保JSON格式正确。
+                1. 仅返回JSON对象，不包含任何多余内容（无解释、无说明、无格式标记如```json等）。
+                2. JSON必须包含且仅包含两个字段：
+                   - "score"：值为0、0.5或1（数字类型，不可为字符串）；
+                   - "reason"：字符串类型，简要说明判断依据（需包含核心人群识别、理论与问题的匹配维度分析）；
+                3. 确保JSON格式完全正确：使用双引号、逗号分隔正确、括号闭合，避免任何语法错误。
+                4. 若输出不符合上述要求，将被视为无效结果。
                 """
 
         return template_1 if template_num == 1 else template_2
@@ -391,6 +450,7 @@ class AnswerRelevancyMetric(BaseRAGMetric):
             # 3. 返回score和reason的字典（替代原有仅返回score）
             return {"score": score,"reason": reason}
         except Exception as e:
+            print(response)
             raise ValueError(f"第{rep_num}轮模板{template_num}解析失败：{str(e)}") from e
 
     async def _single_round_task(self, rep_num: int, first_theory: str, theory_abbr: str) -> Dict:
@@ -407,8 +467,8 @@ class AnswerRelevancyMetric(BaseRAGMetric):
 
         # 2. 并行调用双模板API（关键优化：避免串行等待两个API）
         resp1, resp2 = await asyncio.gather(
-            self.call_gpt5(prompt1),  # 异步调用模板1
-            self.call_gpt5(prompt2)  # 异步调用模板2
+            self.call_model(prompt1),  # 异步调用模板1
+            self.call_model(prompt2)  # 异步调用模板2
         )
 
         # 3. 解析双模板得分
@@ -474,7 +534,7 @@ class AnswerRelevancyMetric(BaseRAGMetric):
 
         self.relevance_scores = all_repetition_records
         return {
-            "metric_name": "answer_relevancy",
+            "metric_name": "context_relevancy",
             "overall": {
                 "average_score": final_avg_score,
                 "total_repetitions": self.repetitions,
@@ -485,164 +545,201 @@ class AnswerRelevancyMetric(BaseRAGMetric):
         }
 
 
-async def process_answer_relevance_excel(input_excel: str, output_excel: str):
-    """异步处理Excel：读取数据→调用异步compute→生成结果表"""
-    df = pd.read_excel(input_excel)
-    answer_relevancy_metric = AnswerRelevancyMetric()
-    result_records = []
-    idx = 1
-
-    for _, row in df.iterrows():
-        print("*" * 50)
-        print(f'开始计算第{idx}行的数据')
-        # 提取Excel字段（与原逻辑一致）
-        category = row.get("类别", "")
-        select_category = row.get("选择类别", "")
-        question = row.get("问题", "")
-        expert_answer = row.get("专家模型给出的包含理论的回答", "")
-        retrieved_top5_str = row.get("返回的top_5理论", "")
-        history_context = row.get("历史对话记录(不含专家模型包含理论的回答)", "")
-
-        try:
-            # 解析Top5理论（与原逻辑一致）
-            retrieved_top5 = ast.literal_eval(retrieved_top5_str)
-            if not (retrieved_top5 and isinstance(retrieved_top5, list) and all(isinstance(item, dict) for item in retrieved_top5)):
-                print(f"理论解析失败，理论内容为{retrieved_top5_str[:50]}")
-                continue
-
-            print("top5返回理论解析成功！")
-            print("第一条理论内容：", retrieved_top5[0]["theory_content"])
-
-            # 2. 调用异步compute（关键修改：用await执行异步计算）
-            answer_relevancy_metric.set_inputs(
-                history_context=history_context,
-                retrieved_top5=retrieved_top5
-            )
-            start_time = time.time()
-            ctx_result = await answer_relevancy_metric.compute()  # 异步调用
-            end_time = time.time()
-
-            # 整理结果（与原逻辑一致）
-            score = ctx_result["overall"]["average_score"]
-            print(f"第{idx}行的answer_relevance为{score}")
-            print(f"计算第{idx}行的answer_relevance花费时间{round(end_time - start_time, 2)}秒")
-
-            result_records.append({
-                "类别": category,
-                "选择类别": select_category,
-                "问题": question,
-                "历史对话": history_context,
-                "返回的top_5理论": retrieved_top5_str,
-                "answer_relevance_score": score,
-                "answer_relevance_details": json.dumps(
-                    ctx_result["each_round_details"],
-                    ensure_ascii=False,
-                    indent=2
-                ),
-            })
-        except (SyntaxError, ValueError, TypeError) as e:
-            print(f"第{idx}行处理失败：{str(e)}")
-        finally:
-            idx += 1
-
-    # 保存Excel（与原逻辑一致）
-    result_df = pd.DataFrame(result_records)
-    result_df.to_excel(output_excel, index=False)
-    print(f"answer_relevance指标计算完成，结果已保存至 {output_excel}")
-
-async def process_context_precision_excel(input_excel: str, output_excel: str):
-    """
-    专门处理ContextPrecisionMetric指标：读取Excel样本、计算指标、生成含详细结果的新表
-    参数:
-        input_excel-输入Excel路径
-        output_excel-输出Excel路径
-    """
-    # 读取输入Excel
-    df = pd.read_excel(input_excel)
-    # 初始化ContextPrecisionMetric指标
-    ctx_precision_metric = ContextPrecisionMetric()
-    # 存储结果记录
-    result_records = []
-    idx = 1
-    for _, row in df.iterrows():
-        print("*" * 50)
-        print(f'开始计算第{idx}行的数据')
-        # 提取Excel行中各字段
-        category = row.get("类别", "")
-        select_category = row.get("选择类别", "")
-        question = row.get("问题", "")
-        expert_answer = row.get("专家模型给出的包含理论的回答", "")
-        retrieved_top5_str = row.get("返回的top_5理论", "")
-        history_context = row.get("历史对话记录(不含专家模型包含理论的回答)", "")
-        # if not retrieved_top5_str:
-        #     continue
-        # 解析Top5理论（假设为JSON格式字符串）
-        try:
-            # 用ast.literal_eval()解析Python风格的字符串
-            retrieved_top5 = ast.literal_eval(retrieved_top5_str)
-
-            # 验证解析结果是否为list[dict]
-            if retrieved_top5 and isinstance(retrieved_top5, list) and all(isinstance(item, dict) for item in retrieved_top5):
-                print("top5返回理论解析成功！")
-                # 打印第一条理论的内容（验证解析结果）
-                print("第一条理论内容：", retrieved_top5[0]["theory_content"])
-            else:
-                print(f"理论解析失败，理论内容为{retrieved_top5_str[:50]}")
-                continue
-                raise ValueError(f"理论解析失败，理论内容为{retrieved_top5_str[:50]}")
-        except (SyntaxError, ValueError, TypeError) as e:
-            print(f"理论解析失败：{str(e)}")
-            continue
-
-        # 设置指标输入并执行计算
-        ctx_precision_metric.set_inputs(
-            history_context=history_context,
-            retrieved_top5=retrieved_top5
-        )
-        start_time = time.time()
-        ctx_result = await ctx_precision_metric.compute()
-        end_time = time.time()
-        score = ctx_result["overall"]["average_score"]
-        print(f"第{idx}行的context_precision_score为{score}")
-        print(f"计算第{idx}行的context_precision_score花费时间{end_time - start_time}")
-        # 构造结果记录（映射返回结果到指定列）
-        result_records.append({
-            "类别": category,
-            "选择类别": select_category,
-            "问题": question,
-            "历史对话内容": history_context,
-            "返回的top_5理论": retrieved_top5_str,
-            "context_precision_score": score,  # 取三次重复的平均分
-            "context_precision_details": json.dumps(
-                ctx_result["each_repetition"],
-                ensure_ascii=False,
-                indent=2  # 格式化JSON便于阅读w
-            ),
-            "score_comparison": json.dumps(
-                ctx_result["score_comparison"],
-                ensure_ascii=False,
-                indent=2  # 格式化JSON便于阅读
-            )
-        })
-        idx += 1
-
-    # 生成并保存结果Excel
-    result_df = pd.DataFrame(result_records)
-    result_df.to_excel(output_excel, index=False)
-    print(f"Context Precision指标计算完成，结果已保存至 {output_excel}")
-
-if __name__ == "__main__":
-    start_time = time.time()
-
-    # input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
-    # output_excel = "../output/context_precision_metric_to_history.xlsx"
-    # #计算并存储context_precision参数
-    # asyncio.run(process_context_precision_excel(input_excel, output_excel))
-    # end_time = time.time()
-    # print(f"共花费时间{end_time - start_time}")
-    input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
-    output_excel = "../output/answer_relevance_metric_to_history.xlsx"
-    # 计算并存储context_precision参数
-    asyncio.run(process_answer_relevance_excel(input_excel, output_excel))
-    end_time = time.time()
-    print(f"共花费时间{end_time - start_time}")
+# async def process_context_relevance_excel(input_excel: str, output_excel: str, model_name: str):
+#     """异步处理Excel：读取数据→调用异步compute→生成结果表"""
+#     df = pd.read_excel(input_excel)
+#     context_relevancy_metric = ContextRelevancyMetric()
+#     result_records = []
+#     idx = 1
+#     context_relevancy_metric.set_inputs(
+#         model_name = model_name
+#     )
+#     for _, row in df.iterrows():
+#         print("*" * 50)
+#         print(f'开始计算第{idx}行的数据')
+#         # 提取Excel字段（与原逻辑一致）
+#         category = row.get("类别", "")
+#         select_category = row.get("选择类别", "")
+#         question = row.get("问题", "")
+#         expert_answer = row.get("专家模型给出的包含理论的回答", "")
+#         retrieved_top5_str = row.get("返回的top_5理论", "")
+#         history_context = row.get("历史对话记录(不含专家模型包含理论的回答)", "")
+#
+#         try:
+#             # 解析Top5理论（与原逻辑一致）
+#             retrieved_top5 = ast.literal_eval(retrieved_top5_str)
+#             if not (retrieved_top5 and isinstance(retrieved_top5, list) and all(isinstance(item, dict) for item in retrieved_top5)):
+#                 print(f"理论解析失败，理论内容为{retrieved_top5_str[:50]}")
+#                 continue
+#
+#             print("top5返回理论解析成功！")
+#             print("第一条理论内容：", retrieved_top5[0]["theory_content"])
+#
+#             # 2. 调用异步compute（关键修改：用await执行异步计算）
+#             context_relevancy_metric.set_inputs(
+#                 history_context=history_context,
+#                 retrieved_top5=retrieved_top5
+#             )
+#             start_time = time.time()
+#             ctx_result = await context_relevancy_metric.compute()  # 异步调用
+#             end_time = time.time()
+#
+#             # 整理结果（与原逻辑一致）
+#             score = ctx_result["overall"]["average_score"]
+#             print(f"第{idx}行的context_relevance为{score}")
+#             print(f"计算第{idx}行的context_relevance花费时间{round(end_time - start_time, 2)}秒")
+#
+#             each_round_details = ctx_result["each_round_details"]  # 获取每轮详细数据
+#             consistency_dict = {}  # 存储每轮双模板得分的字典
+#             consistent_or_not = True  # 默认为一致，后续检查不一致则改为False
+#             round_score_pairs = []  # 存储每轮的得分组合 (模板1得分, 模板2得分)
+#
+#             for round_info in each_round_details:
+#                 round_num = round_info["repetition"]  # 轮次编号（1/2/3）
+#                 round_key = f"第{round_num}轮"  # 键：“第一轮”/“第二轮”/“第三轮”
+#
+#                 # 获取当前轮次的两个模板得分
+#                 score1 = round_info['template1_score']
+#                 score2 = round_info['template2_score']
+#
+#                 # 存储得分字符串到一致性分析字典
+#                 score_str = f"模板一得分{score1}，模板二得分{score2}"
+#                 consistency_dict[round_key] = score_str
+#
+#                 # 记录当前轮次的得分组合（用于后续对比）
+#                 round_score_pairs.append((score1, score2))
+#
+#             # 检查所有轮次的得分组合是否完全一致
+#             if len(round_score_pairs) > 1:  # 至少两轮才需要对比
+#                 first_pair = round_score_pairs[0]  # 以第一轮的组合为基准
+#                 for pair in round_score_pairs[1:]:
+#                     if pair != first_pair:  # 发现不一致的组合
+#                         consistent_or_not = False
+#                         break  # 一旦发现不一致，直接跳出循环
+#
+#             result_records.append({
+#                 "类别": category,
+#                 "选择类别": select_category,
+#                 "问题": question,
+#                 "历史对话": history_context,
+#                 "返回的top_5理论": retrieved_top5_str,
+#                 "context_relevance_score": score,
+#                 "context_relevance_details": json.dumps(
+#                     ctx_result["each_round_details"],
+#                     ensure_ascii=False,
+#                     indent=2
+#                 ),
+#                 "一致性分析记录":json.dumps(
+#                     consistency_dict,
+#                     ensure_ascii=False,
+#                     indent=2
+#                 ),
+#                 "一致性分析结果": consistent_or_not
+#             })
+#         except (SyntaxError, ValueError, TypeError) as e:
+#             print(f"第{idx}行处理失败：{str(e)}")
+#         finally:
+#             idx += 1
+#
+#     # 保存Excel（与原逻辑一致）
+#     result_df = pd.DataFrame(result_records)
+#     result_df.to_excel(output_excel, index=False)
+#     print(f"context_relevance指标计算完成，结果已保存至 {output_excel}")
+#
+# async def process_context_precision_excel(input_excel: str, output_excel: str):
+#     """
+#     专门处理ContextPrecisionMetric指标：读取Excel样本、计算指标、生成含详细结果的新表
+#     参数:
+#         input_excel-输入Excel路径
+#         output_excel-输出Excel路径
+#     """
+#     # 读取输入Excel
+#     df = pd.read_excel(input_excel)
+#     # 初始化ContextPrecisionMetric指标
+#     ctx_precision_metric = ContextPrecisionMetric()
+#     # 存储结果记录
+#     result_records = []
+#     idx = 1
+#     for _, row in df.iterrows():
+#         print("*" * 50)
+#         print(f'开始计算第{idx}行的数据')
+#         # 提取Excel行中各字段
+#         category = row.get("类别", "")
+#         select_category = row.get("选择类别", "")
+#         question = row.get("问题", "")
+#         expert_answer = row.get("专家模型给出的包含理论的回答", "")
+#         retrieved_top5_str = row.get("返回的top_5理论", "")
+#         history_context = row.get("历史对话记录(不含专家模型包含理论的回答)", "")
+#         # if not retrieved_top5_str:
+#         #     continue
+#         # 解析Top5理论（假设为JSON格式字符串）
+#         try:
+#             # 用ast.literal_eval()解析Python风格的字符串
+#             retrieved_top5 = ast.literal_eval(retrieved_top5_str)
+#
+#             # 验证解析结果是否为list[dict]
+#             if retrieved_top5 and isinstance(retrieved_top5, list) and all(isinstance(item, dict) for item in retrieved_top5):
+#                 print("top5返回理论解析成功！")
+#                 # 打印第一条理论的内容（验证解析结果）
+#                 print("第一条理论内容：", retrieved_top5[0]["theory_content"])
+#             else:
+#                 print(f"理论解析失败，理论内容为{retrieved_top5_str[:50]}")
+#                 continue
+#                 raise ValueError(f"理论解析失败，理论内容为{retrieved_top5_str[:50]}")
+#         except (SyntaxError, ValueError, TypeError) as e:
+#             print(f"理论解析失败：{str(e)}")
+#             continue
+#
+#         # 设置指标输入并执行计算
+#         ctx_precision_metric.set_inputs(
+#             history_context=history_context,
+#             retrieved_top5=retrieved_top5
+#         )
+#         start_time = time.time()
+#         ctx_result = await ctx_precision_metric.compute()
+#         end_time = time.time()
+#         score = ctx_result["overall"]["average_score"]
+#         print(f"第{idx}行的context_precision_score为{score}")
+#         print(f"计算第{idx}行的context_precision_score花费时间{end_time - start_time}")
+#         # 构造结果记录（映射返回结果到指定列）
+#         result_records.append({
+#             "类别": category,
+#             "选择类别": select_category,
+#             "问题": question,
+#             "历史对话内容": history_context,
+#             "返回的top_5理论": retrieved_top5_str,
+#             "context_precision_score": score,  # 取三次重复的平均分
+#             "context_precision_details": json.dumps(
+#                 ctx_result["each_repetition"],
+#                 ensure_ascii=False,
+#                 indent=2  # 格式化JSON便于阅读w
+#             ),
+#             "score_comparison": json.dumps(
+#                 ctx_result["score_comparison"],
+#                 ensure_ascii=False,
+#                 indent=2  # 格式化JSON便于阅读
+#             )
+#         })
+#         idx += 1
+#
+#     # 生成并保存结果Excel
+#     result_df = pd.DataFrame(result_records)
+#     result_df.to_excel(output_excel, index=False)
+#     print(f"Context Precision指标计算完成，结果已保存至 {output_excel}")
+#
+# if __name__ == "__main__":
+#     start_time = time.time()
+#
+#     # input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
+#     # output_excel = "../output/context_precision_metric_to_history.xlsx"
+#     # #计算并存储context_precision参数
+#     # asyncio.run(process_context_precision_excel(input_excel, output_excel))
+#     # end_time = time.time()
+#     # print(f"共花费时间{end_time - start_time}")
+#     input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
+#     model_name = 'qwen3-max-preview'
+#     output_excel = f"../output/context_relevance_metric_to_history_{model_name}.xlsx"
+#     # 计算并存储context_precision参数
+#     asyncio.run(process_context_relevance_excel(input_excel, output_excel, model_name))
+#     end_time = time.time()
+#     print(f"共花费时间{end_time - start_time}")

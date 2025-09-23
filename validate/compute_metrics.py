@@ -3,9 +3,10 @@ import asyncio
 import json
 import time
 
+import math
 import pandas as pd
 
-from validate.metrics import ContextRelevancyMetric, ContextPrecisionMetric
+from validate.metrics import ContextRelevancyMetric, ContextPrecisionMetric, GroundednessMetrics, AnswerRelevance
 
 
 async def process_context_relevance_excel(input_excel: str, output_excel: str, model_name: str):
@@ -107,7 +108,7 @@ async def process_context_relevance_excel(input_excel: str, output_excel: str, m
     result_df.to_excel(output_excel, index=False)
     print(f"context_relevance指标计算完成，结果已保存至 {output_excel}")
 
-async def process_context_precision_excel(input_excel: str, output_excel: str):
+async def process_context_precision_excel(input_excel: str, output_excel: str, model_name: str):
     """
     专门处理ContextPrecisionMetric指标：读取Excel样本、计算指标、生成含详细结果的新表
     参数:
@@ -154,7 +155,8 @@ async def process_context_precision_excel(input_excel: str, output_excel: str):
         # 设置指标输入并执行计算
         ctx_precision_metric.set_inputs(
             history_context=history_context,
-            retrieved_top5=retrieved_top5
+            retrieved_top5=retrieved_top5,
+            model_name=model_name,
         )
         start_time = time.time()
         ctx_result = await ctx_precision_metric.compute()
@@ -188,22 +190,206 @@ async def process_context_precision_excel(input_excel: str, output_excel: str):
     result_df.to_excel(output_excel, index=False)
     print(f"Context Precision指标计算完成，结果已保存至 {output_excel}")
 
+
+
+async def process_groundedness_excel(input_excel: str, output_excel: str, model_name: str):
+    """
+    专门处理Grounddedness指标：读取Excel样本、计算指标、生成含详细结果的新表
+    参数:
+        input_excel-输入Excel路径
+        output_excel-输出Excel路径
+        model_name-使用的模型名称
+    """
+    # 读取输入Excel
+    df = pd.read_excel(input_excel)
+    # 初始化Grounddedness指标
+    groundedness_metric = GroundednessMetrics()
+    # 存储结果记录
+    result_records = []
+    idx = 1
+    for _, row in df.iterrows():
+        print("*" * 50)
+        print(f'开始计算第{idx}行的数据')
+        # 提取Excel行中各字段
+        category = row.get("类别", "")
+        select_category = row.get("选择类别", "")
+        question = row.get("问题", "")
+        retrieved_top5_str = row.get("返回的top_5理论", "")
+        qwen2_answer = row.get("qwen2.5-7b返回的替换理论后的回答")
+        qwen3_answer = row.get("qwen3-4b-thinking返回的替换理论后的回答")
+        comparision_llm = row.get("两个通用大模型的效果比较")
+
+        # 验证必要字段
+        if not retrieved_top5_str or not qwen2_answer or not qwen3_answer:
+            print(f"第{idx}行缺少返回理论或大模型回答，跳过处理")
+            idx += 1
+            continue
+            # 解析Top5理论（与原逻辑一致）
+        retrieved_top5 = ast.literal_eval(retrieved_top5_str)
+        if not (retrieved_top5 and isinstance(retrieved_top5, list) and all(
+                isinstance(item, dict) for item in retrieved_top5)):
+            print(f"理论解析失败，理论内容为{retrieved_top5_str[:50]}")
+            continue
+
+        print("top5返回理论解析成功！")
+        print("第一条理论内容：", retrieved_top5[0]["theory_content"])
+
+        #选择是哪个大模型回答输入参数
+        if int(comparision_llm) == 0 or int(comparision_llm) == 1:
+            llm_answer = qwen2_answer
+        elif int(comparision_llm) == 2:
+            llm_answer = qwen3_answer
+        # 设置指标输入并执行计算
+        groundedness_metric.set_inputs(
+            retrieved_top5=retrieved_top5,
+            llm_answer=llm_answer,
+            model_name=model_name,
+        )
+        start_time = time.time()
+        grounded_result = await groundedness_metric.compute()
+        end_time = time.time()
+        score = grounded_result["overall"]["final_verdict"]
+        print(f"第{idx}行的groundedness_score为{score}")
+        print(f"计算第{idx}行的groundedness_score花费时间{end_time - start_time:.2f}秒")
+
+        # 构造结果记录（映射返回结果到指定列）
+        result_records.append({
+            "类别": category,
+            "选择类别": select_category,
+            "问题": question,
+            "大模型回答": llm_answer,
+            '返回的理论': retrieved_top5_str,
+            "groundedness_score": score,  # 取多次评估中最多的得分数
+            "groundedness_details": json.dumps(
+                grounded_result["each_repetition_detail"],
+                ensure_ascii=False,
+                indent=2
+            ),
+            "consistency_analysis": json.dumps(
+                grounded_result["overall"]["consistency_analysis"],
+                ensure_ascii=False,
+                indent=2
+            )
+        })
+        idx += 1
+
+    # 生成并保存结果Excel
+    result_df = pd.DataFrame(result_records)
+    result_df.to_excel(output_excel, index=False)
+    print(f"Grounddedness指标计算完成，结果已保存至 {output_excel}")
+
+async def process_answer_relevance_excel(input_excel: str, output_excel: str, model_name: str):
+    """异步处理Excel：读取数据→调用异步compute→生成结果表"""
+    df = pd.read_excel(input_excel)
+    answer_relevancy_metric = AnswerRelevance()
+    result_records = []
+    idx = 1
+    for _, row in df.iterrows():
+        print("*" * 50)
+        print(f'开始计算第{idx}行的数据')
+        # 提取Excel字段（与原逻辑一致）
+        category = row.get("类别", "")
+        select_category = row.get("选择类别", "")
+        question = row.get("问题", "")
+        history_context = row.get("历史对话记录(不含专家模型包含理论的回答)", "")
+        qwen2_answer = row.get("qwen2.5-7b返回的替换理论后的回答")
+        qwen3_answer = row.get("qwen3-4b-thinking返回的替换理论后的回答")
+        comparision_llm = row.get("两个通用大模型的效果比较")
+
+        if history_context == "[]" or isinstance(history_context, float) and math.isnan(history_context):
+            print(f"第{idx}行缺少历史对话或大模型回答，跳过处理")
+            idx += 1
+            continue
+        if int(comparision_llm) == 0 or int(comparision_llm) == 1:
+            llm_answer = qwen2_answer
+        elif int(comparision_llm) == 2:
+            llm_answer = qwen3_answer
+
+        try:
+            # 解析Top5理论（与原逻辑一致）
+
+            # 2. 调用异步compute（关键修改：用await执行异步计算）
+            answer_relevancy_metric.set_inputs(
+                history_context=history_context,
+                llm_answer=llm_answer,
+                model_name=model_name
+            )
+            start_time = time.time()
+            ctx_result = await answer_relevancy_metric.compute()  # 异步调用
+            end_time = time.time()
+
+            # 整理结果（与原逻辑一致）
+            score = ctx_result["overall"]["final_verdict"]
+            print(f"第{idx}行的context_relevance为{score}")
+            print(f"计算第{idx}行的context_relevance花费时间{round(end_time - start_time, 2)}秒")
+
+            each_round_details = ctx_result["each_repetition_detail"]  # 获取每轮详细数据
+
+
+            result_records.append({
+                "类别": category,
+                "选择类别": select_category,
+                "问题": question,
+                "历史对话": history_context,
+                "大模型回复": llm_answer,
+                "context_relevance_score": score,
+                "context_relevance_details": json.dumps(
+                    each_round_details,
+                    ensure_ascii=False,
+                    indent=2
+                ),
+                "consistency_analysis": json.dumps(
+                    ctx_result["overall"]["consistency_analysis"],
+                    ensure_ascii=False,
+                    indent=2
+                )
+            })
+        except (SyntaxError, ValueError, TypeError) as e:
+            print(f"第{idx}行处理失败：{str(e)}")
+        finally:
+            idx += 1
+
+    # 保存Excel（与原逻辑一致）
+    result_df = pd.DataFrame(result_records)
+    result_df.to_excel(output_excel, index=False)
+    print(f"context_relevance指标计算完成，结果已保存至 {output_excel}")
+
+
 if __name__ == "__main__":
     start_time = time.time()
 
     ##################### 对context_precision指标进行计算 ################################
     # input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
-    # output_excel = "../output/context_precision_metric_to_history.xlsx"
+    # model_name = 'qwen3-max-preview'
+    # output_excel = f"../output/context_precision_metric_to_history_{model_name}_version1.xlsx"
     # #计算并存储context_precision参数
-    # asyncio.run(process_context_precision_excel(input_excel, output_excel))
+    # asyncio.run(process_context_precision_excel(input_excel, output_excel, model_name))
     # end_time = time.time()
     # print(f"共花费时间{end_time - start_time}")
 
     #################### 对context_relevance指标进行计算 ############################
+    # input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
+    # model_name = 'qwen3-max-preview'
+    # output_excel = f"../output/context_relevance_metric_to_history_{model_name}_version1.xlsx"
+    # # 计算并存储context_precision参数
+    # asyncio.run(process_context_relevance_excel(input_excel, output_excel, model_name))
+    # end_time = time.time()
+    # print(f"共花费时间{end_time - start_time}")
+
+    #################### 对ground指标进行计算 ############################
+    # input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
+    # model_name = 'qwen3-max-preview'
+    # output_excel = f"../output/Groundedness_metric_{model_name}_version2.xlsx"
+    # # 计算并存储Groundedness参数
+    # asyncio.run(process_groundedness_excel(input_excel, output_excel, model_name))
+    # end_time = time.time()
+    # print(f"共花费时间{end_time - start_time}")
+
+    #################### 对answer_relevancy指标进行计算 ############################
     input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
     model_name = 'qwen3-max-preview'
-    output_excel = f"../output/context_relevance_metric_to_history_{model_name}_tmp.xlsx"
-    # 计算并存储context_precision参数
-    asyncio.run(process_context_relevance_excel(input_excel, output_excel, model_name))
+    output_excel = f"../output/answer_relevance_metric_{model_name}_version3.xlsx"
+    # 计算并存储Groundedness参数
+    asyncio.run(process_answer_relevance_excel(input_excel, output_excel, model_name))
     end_time = time.time()
     print(f"共花费时间{end_time - start_time}")

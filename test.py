@@ -4,6 +4,7 @@ from langchain_openai import ChatOpenAI  # 若使用OpenAI模型
 from ragas.metrics import answer_relevancy
 # from ragas import SingleTurnSample
 from ragas.metrics import LLMContextPrecisionWithoutReference
+from ragas.metrics import Faithfulness
 print(answer_relevancy)
 print(ContextRelevance)
 # 或其他模型：from langchain_community.chat_models import QianfanChatEndpoint

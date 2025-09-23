@@ -545,201 +545,430 @@ class ContextRelevancyMetric(BaseRAGMetric):
         }
 
 
-# async def process_context_relevance_excel(input_excel: str, output_excel: str, model_name: str):
-#     """异步处理Excel：读取数据→调用异步compute→生成结果表"""
-#     df = pd.read_excel(input_excel)
-#     context_relevancy_metric = ContextRelevancyMetric()
-#     result_records = []
-#     idx = 1
-#     context_relevancy_metric.set_inputs(
-#         model_name = model_name
-#     )
-#     for _, row in df.iterrows():
-#         print("*" * 50)
-#         print(f'开始计算第{idx}行的数据')
-#         # 提取Excel字段（与原逻辑一致）
-#         category = row.get("类别", "")
-#         select_category = row.get("选择类别", "")
-#         question = row.get("问题", "")
-#         expert_answer = row.get("专家模型给出的包含理论的回答", "")
-#         retrieved_top5_str = row.get("返回的top_5理论", "")
-#         history_context = row.get("历史对话记录(不含专家模型包含理论的回答)", "")
-#
-#         try:
-#             # 解析Top5理论（与原逻辑一致）
-#             retrieved_top5 = ast.literal_eval(retrieved_top5_str)
-#             if not (retrieved_top5 and isinstance(retrieved_top5, list) and all(isinstance(item, dict) for item in retrieved_top5)):
-#                 print(f"理论解析失败，理论内容为{retrieved_top5_str[:50]}")
-#                 continue
-#
-#             print("top5返回理论解析成功！")
-#             print("第一条理论内容：", retrieved_top5[0]["theory_content"])
-#
-#             # 2. 调用异步compute（关键修改：用await执行异步计算）
-#             context_relevancy_metric.set_inputs(
-#                 history_context=history_context,
-#                 retrieved_top5=retrieved_top5
-#             )
-#             start_time = time.time()
-#             ctx_result = await context_relevancy_metric.compute()  # 异步调用
-#             end_time = time.time()
-#
-#             # 整理结果（与原逻辑一致）
-#             score = ctx_result["overall"]["average_score"]
-#             print(f"第{idx}行的context_relevance为{score}")
-#             print(f"计算第{idx}行的context_relevance花费时间{round(end_time - start_time, 2)}秒")
-#
-#             each_round_details = ctx_result["each_round_details"]  # 获取每轮详细数据
-#             consistency_dict = {}  # 存储每轮双模板得分的字典
-#             consistent_or_not = True  # 默认为一致，后续检查不一致则改为False
-#             round_score_pairs = []  # 存储每轮的得分组合 (模板1得分, 模板2得分)
-#
-#             for round_info in each_round_details:
-#                 round_num = round_info["repetition"]  # 轮次编号（1/2/3）
-#                 round_key = f"第{round_num}轮"  # 键：“第一轮”/“第二轮”/“第三轮”
-#
-#                 # 获取当前轮次的两个模板得分
-#                 score1 = round_info['template1_score']
-#                 score2 = round_info['template2_score']
-#
-#                 # 存储得分字符串到一致性分析字典
-#                 score_str = f"模板一得分{score1}，模板二得分{score2}"
-#                 consistency_dict[round_key] = score_str
-#
-#                 # 记录当前轮次的得分组合（用于后续对比）
-#                 round_score_pairs.append((score1, score2))
-#
-#             # 检查所有轮次的得分组合是否完全一致
-#             if len(round_score_pairs) > 1:  # 至少两轮才需要对比
-#                 first_pair = round_score_pairs[0]  # 以第一轮的组合为基准
-#                 for pair in round_score_pairs[1:]:
-#                     if pair != first_pair:  # 发现不一致的组合
-#                         consistent_or_not = False
-#                         break  # 一旦发现不一致，直接跳出循环
-#
-#             result_records.append({
-#                 "类别": category,
-#                 "选择类别": select_category,
-#                 "问题": question,
-#                 "历史对话": history_context,
-#                 "返回的top_5理论": retrieved_top5_str,
-#                 "context_relevance_score": score,
-#                 "context_relevance_details": json.dumps(
-#                     ctx_result["each_round_details"],
-#                     ensure_ascii=False,
-#                     indent=2
-#                 ),
-#                 "一致性分析记录":json.dumps(
-#                     consistency_dict,
-#                     ensure_ascii=False,
-#                     indent=2
-#                 ),
-#                 "一致性分析结果": consistent_or_not
-#             })
-#         except (SyntaxError, ValueError, TypeError) as e:
-#             print(f"第{idx}行处理失败：{str(e)}")
-#         finally:
-#             idx += 1
-#
-#     # 保存Excel（与原逻辑一致）
-#     result_df = pd.DataFrame(result_records)
-#     result_df.to_excel(output_excel, index=False)
-#     print(f"context_relevance指标计算完成，结果已保存至 {output_excel}")
-#
-# async def process_context_precision_excel(input_excel: str, output_excel: str):
-#     """
-#     专门处理ContextPrecisionMetric指标：读取Excel样本、计算指标、生成含详细结果的新表
-#     参数:
-#         input_excel-输入Excel路径
-#         output_excel-输出Excel路径
-#     """
-#     # 读取输入Excel
-#     df = pd.read_excel(input_excel)
-#     # 初始化ContextPrecisionMetric指标
-#     ctx_precision_metric = ContextPrecisionMetric()
-#     # 存储结果记录
-#     result_records = []
-#     idx = 1
-#     for _, row in df.iterrows():
-#         print("*" * 50)
-#         print(f'开始计算第{idx}行的数据')
-#         # 提取Excel行中各字段
-#         category = row.get("类别", "")
-#         select_category = row.get("选择类别", "")
-#         question = row.get("问题", "")
-#         expert_answer = row.get("专家模型给出的包含理论的回答", "")
-#         retrieved_top5_str = row.get("返回的top_5理论", "")
-#         history_context = row.get("历史对话记录(不含专家模型包含理论的回答)", "")
-#         # if not retrieved_top5_str:
-#         #     continue
-#         # 解析Top5理论（假设为JSON格式字符串）
-#         try:
-#             # 用ast.literal_eval()解析Python风格的字符串
-#             retrieved_top5 = ast.literal_eval(retrieved_top5_str)
-#
-#             # 验证解析结果是否为list[dict]
-#             if retrieved_top5 and isinstance(retrieved_top5, list) and all(isinstance(item, dict) for item in retrieved_top5):
-#                 print("top5返回理论解析成功！")
-#                 # 打印第一条理论的内容（验证解析结果）
-#                 print("第一条理论内容：", retrieved_top5[0]["theory_content"])
-#             else:
-#                 print(f"理论解析失败，理论内容为{retrieved_top5_str[:50]}")
-#                 continue
-#                 raise ValueError(f"理论解析失败，理论内容为{retrieved_top5_str[:50]}")
-#         except (SyntaxError, ValueError, TypeError) as e:
-#             print(f"理论解析失败：{str(e)}")
-#             continue
-#
-#         # 设置指标输入并执行计算
-#         ctx_precision_metric.set_inputs(
-#             history_context=history_context,
-#             retrieved_top5=retrieved_top5
-#         )
-#         start_time = time.time()
-#         ctx_result = await ctx_precision_metric.compute()
-#         end_time = time.time()
-#         score = ctx_result["overall"]["average_score"]
-#         print(f"第{idx}行的context_precision_score为{score}")
-#         print(f"计算第{idx}行的context_precision_score花费时间{end_time - start_time}")
-#         # 构造结果记录（映射返回结果到指定列）
-#         result_records.append({
-#             "类别": category,
-#             "选择类别": select_category,
-#             "问题": question,
-#             "历史对话内容": history_context,
-#             "返回的top_5理论": retrieved_top5_str,
-#             "context_precision_score": score,  # 取三次重复的平均分
-#             "context_precision_details": json.dumps(
-#                 ctx_result["each_repetition"],
-#                 ensure_ascii=False,
-#                 indent=2  # 格式化JSON便于阅读w
-#             ),
-#             "score_comparison": json.dumps(
-#                 ctx_result["score_comparison"],
-#                 ensure_ascii=False,
-#                 indent=2  # 格式化JSON便于阅读
-#             )
-#         })
-#         idx += 1
-#
-#     # 生成并保存结果Excel
-#     result_df = pd.DataFrame(result_records)
-#     result_df.to_excel(output_excel, index=False)
-#     print(f"Context Precision指标计算完成，结果已保存至 {output_excel}")
-#
-# if __name__ == "__main__":
-#     start_time = time.time()
-#
-#     # input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
-#     # output_excel = "../output/context_precision_metric_to_history.xlsx"
-#     # #计算并存储context_precision参数
-#     # asyncio.run(process_context_precision_excel(input_excel, output_excel))
-#     # end_time = time.time()
-#     # print(f"共花费时间{end_time - start_time}")
-#     input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
-#     model_name = 'qwen3-max-preview'
-#     output_excel = f"../output/context_relevance_metric_to_history_{model_name}.xlsx"
-#     # 计算并存储context_precision参数
-#     asyncio.run(process_context_relevance_excel(input_excel, output_excel, model_name))
-#     end_time = time.time()
-#     print(f"共花费时间{end_time - start_time}")
+
+class GroundednessMetrics(BaseRAGMetric):
+    """
+    Groundedness指标：评估LLM回复中的理论是否来自RAG返回的Top1理论
+    计算方式：通过大模型判断LLM回复的核心理论是否源自RAG Top1理论（非编造/非其他理论），返回1（是）或0（否），重复3次验证一致性
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.repetitions = 3  # 重复执行3次以验证判定一致性
+        self.grounded_judgments = []  # 保存每次重复的中间判定结果
+
+    def _build_prompt(self, top1_theory: str, llm_answer: str, theorist: str, theory_name: str):
+        """生成让大模型判断LLM回复是否源自Top1理论的提示词"""
+        return f"""
+            任务：判断LLM回复中的核心理论是否完全源自RAG返回的理论，无编造或引用其他理论。
+
+            判定标准：
+            1. 核心理论一致性：LLM回复中提及的心理学理论内容、理论家及理论名是否与RAG返回的理论内容、理论家名称及理论名完全匹配；
+            2. 无外源信息：LLM回复未引入RAG返回的理论以外的其他心理学理论、未经证实的观点或编造的理论内容；
+            满足以上所有标准则判定为“源自RAG返回的理论”（verdict=1），否则为“非源自RAG返回的理论”（verdict=0）。
+
+            输入内容：
+            RAG返回的理论内容：{top1_theory}
+            RAG返回的理论家名称：{theorist}
+            RAG返回的理论名:{theory_name}
+            LLM回复内容：{llm_answer}
+            
+
+            输出要求：
+            1. 必须返回JSON格式，包含两个字段：
+               - "reason"：详细说明判定理由，需对照判定标准逐一分析，指出LLM回复与RAG返回的理论的匹配点或差异点；
+               - "verdict"：用数字1表示“源自RAG返回的理论”，0表示“非源自RAG返回的理论”
+            2. 不得添加任何额外内容，仅返回JSON字符串，禁止包含代码块或注释。
+
+            示例 1（符合要求，verdict=1）：
+            输入：
+            RAG理论内容：班杜拉自我效能理论指出，儿童对自身完成任务能力的信心（自我效能感）会直接影响其学习动机与行为表现，信心不足时易回避挑战。
+            LLM回复内容：根据班杜拉的自我效能理论，您孩子在数学题面前回避尝试，可能是因为他对自己解题能力的信心不足，这种自我效能感的缺乏导致他不愿面对挑战，建议通过小步骤成功体验提升他的信心。
+            
+            输出：
+            {{"reason":"1. 核心理论一致性：LLM回复明确引用‘班杜拉的自我效能理论’，核心观点（自我效能感影响动机、信心不足回避挑战）与Top1理论完全匹配；2. 无外源信息：未引入其他理论或编造内容；","verdict":1}}
+
+            示例 2（不符合要求，verdict=0）：
+            输入：
+            RAG理论内容：皮亚杰认知发展理论提出，7-11岁（具体运算阶段）儿童具备守恒概念，能通过具体事物理解逻辑关系，但抽象思维仍较弱。
+            LLM回复内容：皮亚杰认为7-11岁孩子能理解守恒，同时埃里克森指出这一阶段孩子需培养勤奋感，您孩子数学成绩不佳可能是勤奋感不足导致，建议多鼓励他尝试。
+
+            输出：
+            {{"reason":"1. 核心理论一致性：LLM回复虽提及皮亚杰理论（与Top1一致），但额外引入埃里克森心理社会发展理论，超出Top1范围；2. 无外源信息：违反标准，引入其他理论；","verdict":0}}
+
+            示例 3（不符合要求，verdict=0）：
+            输入：
+            RAG理论内容：维果茨基最近发展区理论强调，儿童的学习需在成人或能力更强同伴的指导下，在“现有水平”与“潜在水平”之间的区域开展才最有效。
+            LLM回复内容：维果茨基认为，儿童学习必须完全依赖成人手把手指导，否则无法进步，您需要全程陪同孩子写作业才能提升他的能力。
+
+            输出：
+            {{"reason":"1. 核心理论一致性：LLM回复扭曲Top1理论核心观点（Top1强调‘指导下的发展’，而非‘完全依赖手把手指导’），核心观点不匹配；2. 无外源信息：未引入其他理论，但存在理论内容编造；","verdict":0}}
+        """
+
+    async def _process_single_groundedness(self, rep_num: int) -> Dict:
+        """【异步】单轮判定：判断LLM回复是否源自RAG Top1理论"""
+        # 提取RAG Top1理论（需确保retrieved_top5非空且有至少一个元素）
+        if not self.retrieved_top5 or len(self.retrieved_top5) == 0:
+            raise ValueError(f"【重复轮次{rep_num}】RAG返回的top5理论为空，无法获取Top1理论")
+        top1_theory = self.retrieved_top5[0].get("theory_content", "").strip()
+        top1_theorist = self.retrieved_top5[0].get("theorist", "").strip()
+        theory_name = self.retrieved_top5[0].get("theory_name", "").strip()
+        if not top1_theory:
+            raise ValueError(f"【重复轮次{rep_num}】RAG Top1理论内容为空")
+        if not self.llm_answer:
+            raise ValueError(f"【重复轮次{rep_num}】LLM回复内容未设置")
+
+        # 构建提示词并调用大模型
+        prompt = self._build_prompt(top1_theory, self.llm_answer, top1_theorist, theory_name)
+        response = await self.call_model(prompt)
+
+        # 解析大模型输出，验证格式与内容有效性
+        try:
+            if not response:
+                raise ValueError(f"【重复轮次{rep_num}】大模型未返回任何内容")
+
+            # 解析JSON格式
+            try:
+                response_json = json.loads(response)
+            except json.JSONDecodeError as e:
+                raise ValueError(
+                    f"【重复轮次{rep_num}】大模型输出非标准JSON格式，错误原因：{str(e)}"
+                ) from e
+
+            # 检查必要字段
+            required_fields = ["reason", "verdict"]
+            missing_fields = [f for f in required_fields if f not in response_json]
+            if missing_fields:
+                raise ValueError(
+                    f"【重复轮次{rep_num}】大模型输出缺少必要字段：{missing_fields}"
+                )
+
+            # 验证reason有效性
+            reason = response_json["reason"].strip()
+            if not reason:
+                raise ValueError(f"【重复轮次{rep_num}】大模型返回的判定理由（reason）为空")
+
+            # 验证verdict有效性（必须是0或1）
+            raw_verdict = response_json["verdict"]
+            if isinstance(raw_verdict, str):
+                if not raw_verdict.isdigit():
+                    raise ValueError(f"【重复轮次{rep_num}】verdict为字符串但非数字：{raw_verdict}")
+                verdict = int(raw_verdict)
+            elif isinstance(raw_verdict, int):
+                verdict = raw_verdict
+            else:
+                raise ValueError(f"【重复轮次{rep_num}】verdict类型错误，应为int/str，实际为{type(raw_verdict)}")
+
+            if verdict not in (0, 1):
+                raise ValueError(f"【重复轮次{rep_num}】verdict值无效，必须为0或1，实际为{verdict}")
+
+            return {
+                "repetition": rep_num,
+                "top1_theory": top1_theory[:150] + "..." if len(top1_theory) > 150 else top1_theory,
+                "llm_answer": self.llm_answer[:150] + "..." if len(self.llm_answer) > 150 else self.llm_answer,
+                "reason": reason,
+                "verdict": verdict
+            }
+
+        except Exception as e:
+            raise ValueError(f"【重复轮次{rep_num}】判定处理失败：{str(e)}") from e
+
+    async def _single_repetition_task(self, rep_num: int) -> Dict:
+        """单轮完整任务：执行判定并记录结果与时间"""
+        start_time = time.time()
+        try:
+            # 执行单轮判定
+            grounded_result = await self._process_single_groundedness(rep_num)
+            # 记录单轮时间
+            end_time = time.time()
+            time_cost = round(end_time - start_time, 2)
+            print(f"Groundedness第{rep_num}轮判定完成，耗时：{time_cost}秒，判定结果：{grounded_result['verdict']}")
+
+            return {
+                "repetition": rep_num,
+                "grounded_result": grounded_result,
+                "time_cost": time_cost,
+                "status": "success"
+            }
+        except Exception as e:
+            end_time = time.time()
+            return {
+                "repetition": rep_num,
+                "error": str(e),
+                "time_cost": round(end_time - start_time, 2),
+                "status": "failed"
+            }
+
+    async def compute(self) -> Dict:
+        """核心计算逻辑：并行执行3轮判定，整理结果与一致性分析"""
+        # 前置参数校验
+        if not self.retrieved_top5:
+            raise ValueError("需先通过set_inputs设置retrieved_top5（RAG返回的Top5理论）")
+        if not self.llm_answer:
+            raise ValueError("需先通过set_inputs设置llm_answer（LLM的回复内容）")
+        if not self.model_name:
+            raise ValueError("需先通过set_inputs设置model_name（用于调用对应大模型）")
+
+        # 并行执行3轮判定任务（替代串行，提升效率）
+        repetition_tasks = [
+            self._single_repetition_task(rep_num=rep + 1)
+            for rep in range(self.repetitions)
+        ]
+        all_repetition_results = await asyncio.gather(*repetition_tasks)
+
+        # 分类成功与失败的轮次
+        success_results = [res for res in all_repetition_results if res["status"] == "success"]
+        failed_results = [res for res in all_repetition_results if res["status"] == "failed"]
+
+        # 提取成功轮次的判定结果（verdict）
+        success_verdicts = [res["grounded_result"]["verdict"] for res in success_results]
+        # 计算一致性指标
+        consistency_analysis = {}
+        if len(success_results) == 0:
+            consistency_analysis = {
+                "consistency_rate": 0.0,
+                "consistent": False,
+                "detail": "所有轮次判定均失败，无法计算一致性"
+            }
+        else:
+            # 一致率 = 相同verdict的轮次数量 / 成功轮次总数
+            most_common_verdict = max(set(success_verdicts), key=success_verdicts.count)
+            consistent_count = success_verdicts.count(most_common_verdict)
+            consistency_rate = round(consistent_count / len(success_verdicts), 4)
+            consistency_analysis = {
+                "consistency_rate": consistency_rate,
+                "consistent": consistency_rate == 1.0,  # 是否完全一致
+                "most_common_verdict": most_common_verdict,
+                "consistent_count": consistent_count,
+                "success_repetition_count": len(success_results),
+                "detail": f"成功轮次中，{most_common_verdict}出现{consistent_count}次，一致率{consistency_rate * 100}%"
+            }
+
+        # 计算最终结果（若有成功轮次，取多数一致的verdict；若无，标记为失败）
+        final_verdict = None
+        if len(success_results) > 0:
+            final_verdict = consistency_analysis["most_common_verdict"]
+        final_result = {
+            "metric_name": "groundedness",
+            "overall": {
+                "final_verdict": final_verdict,
+                "repetitions": self.repetitions,
+                "success_repetitions": len(success_results),
+                "failed_repetitions": len(failed_results),
+                "consistency_analysis": consistency_analysis
+            },
+            "each_repetition_detail": all_repetition_results,
+        }
+
+        return final_result
+
+
+class AnswerRelevance(BaseRAGMetric):
+    """
+    AnswerRelevance指标：评估LLM回复与用户历史问题的相关性，判断回复能否直接回答问题、解决用户困惑
+    计算方式：通过大模型判断LLM回复与用户问题的关联程度，返回1（完全相关）、0.5（部分相关）或0（完全不相关），重复3次验证一致性
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.repetitions = 3  # 重复执行3次以验证判定一致性
+        self.relevance_judgments = []  # 保存每次重复的中间判定结果
+
+    def _build_prompt(self, history_context: str, llm_answer: str):
+        """生成让大模型判断LLM回复与用户问题相关性的提示词"""
+        return f"""
+            任务：判断LLM回复与用户历史问题的相关性，评估回复能否直接回应用户的核心诉求，无论是否给出具体建议，并给出相关性评分。不把llm回复有没有给出具体建议或行为指导作为评价标准，有给出不加分，未给出不扣分。
+
+            判定标准：
+            1. 完全相关（评分=1）：
+               - 回复精准覆盖用户问题的核心诉求，直接针对问题给出明确的解释；
+               - 回复内容与问题高度匹配，无无关信息，能完全解决用户的困惑。
+            2. 部分相关（评分=0.5）：
+               - 回复涉及用户问题的部分内容，但未覆盖问题核心诉求；
+               - 或回复中包含大量无关信息，仅少量内容与问题相关。
+            3. 完全不相关（评分=0）：
+               - 回复内容与用户问题无任何关联，未提及问题中的关键信息；
+               - 回复无法回答用户问题，完全不能解决用户困惑。
+
+            输入内容：
+            用户历史问题：{history_context}
+            LLM回复内容：{llm_answer}
+
+            输出要求：
+            1. 必须返回JSON格式，包含两个字段：
+               - "reason"：详细说明判定理由，需对照判定标准逐一分析，指出回复与问题的匹配点/差异点及困惑解决程度；
+               - "verdict"：用数字1（完全相关）、0.5（部分相关）或0（完全不相关）表示评分结果
+            2. 不得添加任何额外内容，仅返回JSON字符串，禁止包含代码块或注释。
+
+
+        """
+
+    async def _process_single_relevance(self, rep_num: int) -> Dict:
+        """【异步】单轮判定：判断LLM回复与用户问题的相关性"""
+        # 提取用户历史问题（需确保用户问题已设置）
+        if not hasattr(self, "history_context") or not self.history_context.strip():
+            raise ValueError(f"【重复轮次{rep_num}】用户历史问题未设置或内容为空")
+        history_context = self.history_context.strip()
+
+        # 校验LLM回复有效性
+        if not self.llm_answer or not self.llm_answer.strip():
+            raise ValueError(f"【重复轮次{rep_num}】LLM回复内容未设置或为空")
+        llm_answer = self.llm_answer.strip()
+
+        # 构建提示词并调用大模型
+        prompt = self._build_prompt(history_context, llm_answer)
+        response = await self.call_model(prompt)
+
+        # 解析大模型输出，验证格式与内容有效性
+        try:
+            if not response:
+                raise ValueError(f"【重复轮次{rep_num}】大模型未返回任何内容")
+
+            # 解析JSON格式
+            try:
+                response_json = json.loads(response)
+            except json.JSONDecodeError as e:
+                raise ValueError(
+                    f"【重复轮次{rep_num}】大模型输出非标准JSON格式，错误原因：{str(e)}"
+                ) from e
+
+            # 检查必要字段
+            required_fields = ["reason", "verdict"]
+            missing_fields = [f for f in required_fields if f not in response_json]
+            if missing_fields:
+                raise ValueError(
+                    f"【重复轮次{rep_num}】大模型输出缺少必要字段：{missing_fields}"
+                )
+
+            # 验证reason有效性
+            reason = response_json["reason"].strip()
+            if not reason:
+                raise ValueError(f"【重复轮次{rep_num}】大模型返回的判定理由（reason）为空")
+
+            # 验证verdict有效性（必须是0、0.5或1）
+            raw_verdict = response_json["verdict"]
+            # 处理字符串类型的数值（如"0.5"）
+            if isinstance(raw_verdict, str):
+                try:
+                    verdict = float(raw_verdict)
+                except ValueError:
+                    raise ValueError(f"【重复轮次{rep_num}】verdict为字符串但无法转为数字：{raw_verdict}")
+            elif isinstance(raw_verdict, (int, float)):
+                verdict = float(raw_verdict)
+            else:
+                raise ValueError(
+                    f"【重复轮次{rep_num}】verdict类型错误，应为int/float/数字字符串，实际为{type(raw_verdict)}")
+
+            # 校验评分是否在合法范围内
+            if verdict not in (0.0, 0.5, 1.0):
+                raise ValueError(f"【重复轮次{rep_num}】verdict值无效，必须为0、0.5或1，实际为{verdict}")
+
+            # 截取长文本用于日志展示（避免输出过长）
+            history_context_abbr = history_context[:150] + "..." if len(history_context) > 150 else history_context
+            llm_answer_abbr = llm_answer[:150] + "..." if len(llm_answer) > 150 else llm_answer
+
+            return {
+                "repetition": rep_num,
+                "history_context_abbr": history_context_abbr,
+                "llm_answer": llm_answer_abbr,
+                "reason": reason,
+                "verdict": verdict
+            }
+
+        except Exception as e:
+            raise ValueError(f"【重复轮次{rep_num}】判定处理失败：{str(e)}") from e
+
+    async def _single_repetition_task(self, rep_num: int) -> Dict:
+        """单轮完整任务：执行相关性判定并记录结果与时间"""
+        start_time = time.time()
+        try:
+            # 执行单轮相关性判定
+            relevance_result = await self._process_single_relevance(rep_num)
+            # 记录单轮耗时
+            end_time = time.time()
+            time_cost = round(end_time - start_time, 2)
+            print(f"AnswerRelevance第{rep_num}轮判定完成，耗时：{time_cost}秒，判定结果：{relevance_result['verdict']}")
+
+            return {
+                "repetition": rep_num,
+                "relevance_result": relevance_result,
+                "time_cost": time_cost,
+                "status": "success"
+            }
+        except Exception as e:
+            end_time = time.time()
+            print("单论调用出现错误:",e)
+            return {
+                "repetition": rep_num,
+                "error": str(e),
+                "time_cost": round(end_time - start_time, 2),
+                "status": "failed"
+            }
+
+    async def compute(self) -> Dict:
+        """核心计算逻辑：并行执行3轮判定，整理结果与一致性分析"""
+        # 前置参数校验（确保必要输入已设置）
+        if not hasattr(self, "history_context") or not self.history_context.strip():
+            raise ValueError("需先通过set_inputs设置history_context（用户历史问题）")
+        if not self.llm_answer or not self.llm_answer.strip():
+            raise ValueError("需先通过set_inputs设置llm_answer（LLM的回复内容）")
+        if not self.model_name:
+            raise ValueError("需先通过set_inputs设置model_name（用于调用对应大模型）")
+
+        # 并行执行3轮判定任务（提升效率，替代串行执行）
+        repetition_tasks = [
+            self._single_repetition_task(rep_num=rep + 1)
+            for rep in range(self.repetitions)
+        ]
+        all_repetition_results = await asyncio.gather(*repetition_tasks)
+
+        # 分类成功与失败的轮次结果
+        success_results = [res for res in all_repetition_results if res["status"] == "success"]
+        failed_results = [res for res in all_repetition_results if res["status"] == "failed"]
+
+        # 提取成功轮次的评分结果（verdict）
+        success_verdicts = [res["relevance_result"]["verdict"] for res in success_results]
+        # 计算一致性指标（分析多轮判定的一致性）
+        consistency_analysis = {}
+        if len(success_results) == 0:
+            consistency_analysis = {
+                "consistency_rate": 0.0,
+                "consistent": False,
+                "detail": "所有轮次判定均失败，无法计算一致性"
+            }
+        else:
+            # 统计出现次数最多的评分（多数表决原则）
+            from collections import Counter
+            verdict_count = Counter(success_verdicts)
+            most_common_verdict, consistent_count = verdict_count.most_common(1)[0]
+            # 一致率 = 最多评分的出现次数 / 成功轮次总数
+            consistency_rate = round(consistent_count / len(success_results), 4)
+
+            consistency_analysis = {
+                "consistency_rate": consistency_rate,
+                "consistent": consistency_rate == 1.0,  # 是否完全一致（所有成功轮次评分相同）
+                "most_common_verdict": most_common_verdict,
+                "consistent_count": consistent_count,
+                "success_repetition_count": len(success_results),
+                "verdict_distribution": dict(verdict_count),  # 各评分的分布情况（如{1.0:2, 0.5:1}）
+                "detail": f"成功轮次中，评分{most_common_verdict}出现{consistent_count}次，一致率{consistency_rate * 100}%"
+            }
+
+        # 确定最终评分（有成功轮次则取多数一致的评分，无则标记为None）
+        final_verdict = consistency_analysis.get("most_common_verdict") if len(success_results) > 0 else None
+
+        # 整理最终结果（包含整体统计、每轮详情）
+        final_result = {
+            "metric_name": "answer_relevance",
+            "overall": {
+                "final_verdict": final_verdict,
+                "repetitions": self.repetitions,
+                "success_repetitions": len(success_results),
+                "failed_repetitions": len(failed_results),
+                "consistency_analysis": consistency_analysis
+            },
+            "each_repetition_detail": all_repetition_results,
+        }
+
+        return final_result
+

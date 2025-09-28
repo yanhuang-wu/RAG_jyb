@@ -90,7 +90,7 @@ class BaseRAGMetric:
             except Exception as e:
                 print(f"{self.model_name}调用失败: {str(e)}")
                 return None
-        elif self.model_name == "qwen-plus" or self.model_name == 'qwen3-max-preview':
+        elif self.model_name == "qwen-plus" or self.model_name == 'qwen3-max-preview' or self.model_name == 'qwen3-max':
             try:
                 # 配置代理（如果需要）
                 PROXY_URL = "http://192.168.0.126:10809"  # 保持与原代码相同的代理配置
@@ -367,7 +367,7 @@ class ContextRelevancyMetric(BaseRAGMetric):
         self.repetitions = 3  # 固定3轮重复（并行执行）
         self.relevance_scores = []  # 保存所有轮次详细结果
 
-    def _build_prompt(self, theory_content, history_context, template_num):
+    def _build_prompt(self, theory_content, history_context):
         """生成双模板提示词，评估心理学理论与对话中单一人群问题的关联度"""
         template_1 = f"""### 指令
                 你是一名家庭家庭心理顾问，职责是评估“心理学理论（Theory）”与“用户对话记录（History）”中核心问题的关联度得分及原因。
@@ -391,67 +391,35 @@ class ContextRelevancyMetric(BaseRAGMetric):
                 4. 不符合上述要求的输出将被系统直接拒绝，请务必确保格式正确。
                 """
 
-        template_2 = f"""作为亲子心理评估专家，我的任务是基于“心理学理论（Theory）”与“用户对话记录（History）”，
-                先明确对话中用户聚焦的对象（孩子或家长自身），再从问题本质、核心诉求、行为模式、情绪表现等维度，
-                判断理论对该对象问题的解释力并说明原因。
-                评估规则：
-                - 无关联：理论无法解释对话中核心对象（孩子或家长）的问题→得分0；
-                - 部分关联：理论能解释核心对象的部分问题表现→得分0.5；
-                - 高度关联：理论能有效解释核心对象的核心问题及关键特征→得分1；
-                仅用提供的理论和对话记录进行评估，不依赖其他知识。
 
-                ### 心理学理论：{theory_content}
-                ### 用户对话记录（含核心问题描述）：
-                {history_context}  
-
-                ### 输出要求：
-                1. 仅返回JSON对象，不包含任何多余内容（无解释、无说明、无格式标记如```json等）。
-                2. JSON必须包含且仅包含两个字段：
-                   - "score"：值为0、0.5或1（数字类型，不可为字符串）；
-                   - "reason"：字符串类型，简要说明判断依据（需包含核心人群识别、理论与问题的匹配维度分析）；
-                3. 确保JSON格式完全正确：使用双引号、逗号分隔正确、括号闭合，避免任何语法错误。
-                4. 若输出不符合上述要求，将被视为无效结果。
-                """
-
-        return template_1 if template_num == 1 else template_2
+        return template_1
 
 
-    def _average_two_scores(self, score1, score2):
-        """双模板得分融合（同步数值计算，无需修改）"""
-        valid_scores = [s for s in [score1, score2] if not np.isnan(s)]
-        if len(valid_scores) == 2:
-            return round((valid_scores[0] + valid_scores[1]) / 2, 4)
-        elif len(valid_scores) == 1:
-            return valid_scores[0]
-        else:
-            return np.nan
-
-    async def _parse_score(self, response: str, template_num: int, rep_num: int) -> int:
-        """异步解析API响应为得分（封装解析逻辑，便于复用和异常处理）"""
+    async def _parse_score(self, response: str, rep_num: int) -> dict:
+        """异步解析API响应为得分+原因（仅针对模板1）"""
         try:
             if not response:
-                raise ValueError(f"模板{template_num}未返回内容")
+                raise ValueError(f"第{rep_num}轮模板1未返回内容")
 
             resp_json = json.loads(response)
+            # 校验score字段
             if "score" not in resp_json:
-                raise ValueError(f"模板{template_num}响应缺少'score'字段")
-
+                raise ValueError(f"第{rep_num}轮模板1响应缺少'score'字段")
             score = resp_json["score"]
             if score not in (0, 0.5, 1):
-                raise ValueError(f"模板{template_num}得分无效（需0/1/0.5），实际为{score}")
+                raise ValueError(f"第{rep_num}轮模板1得分无效（需0/0.5/1），实际为{score}")
 
-            # 2. 新增：校验并提取reason字段
+            # 校验reason字段
             if "reason" not in resp_json:
-                raise ValueError(f"模板{template_num}响应缺少'reason'字段")
+                raise ValueError(f"第{rep_num}轮模板1响应缺少'reason'字段")
             reason = resp_json["reason"].strip()
             if not reason:
-                raise ValueError(f"模板{template_num}的reason为空字符串")
+                raise ValueError(f"第{rep_num}轮模板1的reason为空字符串")
 
-            # 3. 返回score和reason的字典（替代原有仅返回score）
-            return {"score": score,"reason": reason}
+            return {"score": score, "reason": reason}
         except Exception as e:
-            print(response)
-            raise ValueError(f"第{rep_num}轮模板{template_num}解析失败：{str(e)}") from e
+            print(f"第{rep_num}轮模板1原始响应：{response}")
+            raise ValueError(f"第{rep_num}轮模板1解析失败：{str(e)}") from e
 
     async def _single_round_task(self, rep_num: int, first_theory: str, theory_abbr: str) -> Dict:
         """
@@ -462,38 +430,63 @@ class ContextRelevancyMetric(BaseRAGMetric):
         """
         rep_start = time.time()
         # 1. 生成双模板提示词
-        prompt1 = self._build_prompt(first_theory, self.history_context, template_num=1)
-        prompt2 = self._build_prompt(first_theory, self.history_context, template_num=2)
+        prompt1 = self._build_prompt(first_theory, self.history_context)
 
         # 2. 并行调用双模板API（关键优化：避免串行等待两个API）
-        resp1, resp2 = await asyncio.gather(
-            self.call_model(prompt1),  # 异步调用模板1
-            self.call_model(prompt2)  # 异步调用模板2
-        )
+        resp1 = await self.call_model(prompt1)
 
         # 3. 解析双模板得分
-        result1 = await self._parse_score(resp1, template_num=1, rep_num=rep_num)  # 含score1+reason1
-        result2 = await self._parse_score(resp2, template_num=2, rep_num=rep_num)  # 含score2+reason2
+        result1 = await self._parse_score(resp1, rep_num=rep_num)  # 含score1+reason1
         score1, reason1 = result1["score"], result1["reason"]
-        score2, reason2 = result2["score"], result2["reason"]
 
-        # 4. 融合得分并生成轮次记录
-        rep_final_score = self._average_two_scores(score1, score2)
+        # 4. 生成轮次记录（仅保留模板1相关字段）
         time_cost = round(time.time() - rep_start, 2)
         print(f"第{rep_num}轮计算完成，耗时：{time_cost}秒")
-
         # 5. 【关键修改】返回的轮次记录中新增template1_reason和template2_reason
         return {
             "repetition": rep_num,
-            "template1_score": score1,
-            "template1_reason": reason1,  # 新增：模板1的reason
-            "template2_score": score2,
-            "template2_reason": reason2,  # 新增：模板2的reason
-            "round_final_score": rep_final_score,
+            "template1_score": score1,  # 仅保留模板1得分
+            "template1_reason": reason1,  # 仅保留模板1原因
             "theory_content_abbr": theory_abbr,
             "history_context_abbr": self.history_context[:100] + "..." if len(
                 self.history_context) > 100 else self.history_context,
-            "time_cost": time_cost
+            "time_cost": time_cost,
+            "status": "success"  # 标记轮次状态（成功/失败）
+        }
+
+    def _analyze_consistency(self, all_repetition_records: list) -> dict:
+        """
+        一致性分析：
+        仅判断三轮template1_score是否相同，返回一致性结果
+        """
+        # 提取三轮有效得分（过滤可能的无效轮次）
+        valid_scores = [
+            rec["template1_score"]
+            for rec in all_repetition_records
+            if rec.get("status") == "success" and "template1_score" in rec
+        ]
+        valid_count = len(valid_scores)
+        consistent = False
+        most_common_score = None
+        consistency_rate = 0.0
+
+        if valid_count >= 2:
+            # 统计最常见得分
+            score_counts = {}
+            for score in valid_scores:
+                score_counts[score] = score_counts.get(score, 0) + 1
+            most_common_score = max(score_counts, key=score_counts.get)
+            # 计算一致率（最常见得分出现次数/有效轮次数量）
+            consistency_rate = round(score_counts[most_common_score] / valid_count, 4)
+            # 判断是否完全一致（所有有效得分相同）
+            consistent = len(set(valid_scores)) == 1
+
+        return {
+            "consistent": consistent,  # 是否完全一致（所有有效得分相同）
+            "most_common_score": most_common_score,  # 最常见得分
+            "consistency_rate": consistency_rate,  # 一致率（0-1）
+            "valid_round_count": valid_count,  # 有效轮次数量
+            "score_distribution": score_counts if "score_counts" in locals() else {}  # 得分分布
         }
 
     async def compute(self) -> Dict:
@@ -507,6 +500,7 @@ class ContextRelevancyMetric(BaseRAGMetric):
         if not self.retrieved_top5 or not self.history_context:
             raise ValueError("必须先设置retrieved_top5和history_context")
 
+        #这边可以选择你目前要用第几条理论
         first_theory = self.retrieved_top5[0].get("theory_content", "").strip()
         if not first_theory:
             raise ValueError("Top5第一条理论内容为空，无法评估")
@@ -527,21 +521,29 @@ class ContextRelevancyMetric(BaseRAGMetric):
         # 按轮次编号排序（确保结果顺序一致，并行执行后顺序可能乱）
         all_repetition_records.sort(key=lambda x: x["repetition"])
 
-        # 4. 计算最终平均分（与原逻辑一致）
-        valid_round_scores = [rec["round_final_score"] for rec in all_repetition_records if
-                              not np.isnan(rec["round_final_score"])]
-        final_avg_score = round(sum(valid_round_scores) / len(valid_round_scores), 4) if valid_round_scores else np.nan
+        # 4. 计算最终平均分（基于三轮template1_score）
+        valid_scores = [
+            rec["template1_score"]
+            for rec in all_repetition_records
+            if rec.get("status") == "success"
+        ]
+        final_avg_score = round(sum(valid_scores) / len(valid_scores), 4) if valid_scores else np.nan
 
+        # 5. 新增：一致性分析（仅关注三轮score1）
+        consistency_analysis = self._analyze_consistency(all_repetition_records)
+
+        # 6. 保存结果并返回
         self.relevance_scores = all_repetition_records
         return {
             "metric_name": "context_relevancy",
             "overall": {
-                "average_score": final_avg_score,
+                "average_score": final_avg_score,  # 三轮score1平均分
                 "total_repetitions": self.repetitions,
-                "valid_round_count": len(valid_round_scores),
-                "invalid_round_count": self.repetitions - len(valid_round_scores)
+                "valid_round_count": len(valid_scores),
+                "invalid_round_count": self.repetitions - len(valid_scores)
             },
-            "each_round_details": all_repetition_records
+            "consistency_analysis": consistency_analysis,  # 一致性分析结果
+            "each_round_details": all_repetition_records  # 每轮详细记录（仅含模板1）
         }
 
 
@@ -897,7 +899,7 @@ class AnswerRelevance(BaseRAGMetric):
             }
         except Exception as e:
             end_time = time.time()
-            print("单论调用出现错误:",e)
+            print("单轮调用出现错误:",e)
             return {
                 "repetition": rep_num,
                 "error": str(e),

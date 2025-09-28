@@ -75,6 +75,7 @@ async def find_theory(index, inputs, top_k):
             "theory_content",  # 理论内容
         ],  # 只返回需要的字段
     }
+    
     max_retries = 3
     retry_count = 0
     while retry_count < max_retries:

@@ -62,20 +62,19 @@ async def process_context_relevance_excel(input_excel: str, output_excel: str, m
 
                 # 获取当前轮次的两个模板得分
                 score1 = round_info['template1_score']
-                score2 = round_info['template2_score']
 
                 # 存储得分字符串到一致性分析字典
-                score_str = f"模板一得分{score1}，模板二得分{score2}"
+                score_str = f"模板一得分{score1}"
                 consistency_dict[round_key] = score_str
 
                 # 记录当前轮次的得分组合（用于后续对比）
-                round_score_pairs.append((score1, score2))
+                round_score_pairs.append(score1)
 
             # 检查所有轮次的得分组合是否完全一致
             if len(round_score_pairs) > 1:  # 至少两轮才需要对比
-                first_pair = round_score_pairs[0]  # 以第一轮的组合为基准
-                for pair in round_score_pairs[1:]:
-                    if pair != first_pair:  # 发现不一致的组合
+                first_score = round_score_pairs[0]  # 以第一轮的组合为基准
+                for score in round_score_pairs[1:]:
+                    if score != first_score:  # 发现不一致的组合
                         consistent_or_not = False
                         break  # 一旦发现不一致，直接跳出循环
 
@@ -216,7 +215,7 @@ async def process_groundedness_excel(input_excel: str, output_excel: str, model_
         question = row.get("问题", "")
         retrieved_top5_str = row.get("返回的top_5理论", "")
         qwen2_answer = row.get("qwen2.5-7b返回的替换理论后的回答")
-        qwen3_answer = row.get("qwen3-4b-thinking返回的替换理论后的回答")
+        qwen3_answer = row.get("qwen3-4B回复")
         comparision_llm = row.get("两个通用大模型的效果比较")
 
         # 验证必要字段
@@ -239,6 +238,9 @@ async def process_groundedness_excel(input_excel: str, output_excel: str, model_
             llm_answer = qwen2_answer
         elif int(comparision_llm) == 2:
             llm_answer = qwen3_answer
+
+        # 这边先选择用qwen2的回复来测试指标
+        llm_answer = qwen3_answer
         # 设置指标输入并执行计算
         groundedness_metric.set_inputs(
             retrieved_top5=retrieved_top5,
@@ -293,7 +295,7 @@ async def process_answer_relevance_excel(input_excel: str, output_excel: str, mo
         question = row.get("问题", "")
         history_context = row.get("历史对话记录(不含专家模型包含理论的回答)", "")
         qwen2_answer = row.get("qwen2.5-7b返回的替换理论后的回答")
-        qwen3_answer = row.get("qwen3-4b-thinking返回的替换理论后的回答")
+        qwen3_answer = row.get("qwen3-4B回复")
         comparision_llm = row.get("两个通用大模型的效果比较")
 
         if history_context == "[]" or isinstance(history_context, float) and math.isnan(history_context):
@@ -304,6 +306,9 @@ async def process_answer_relevance_excel(input_excel: str, output_excel: str, mo
             llm_answer = qwen2_answer
         elif int(comparision_llm) == 2:
             llm_answer = qwen3_answer
+
+        #这边选择用哪个模型
+        llm_answer = qwen3_answer
 
         try:
             # 解析Top5理论（与原逻辑一致）
@@ -368,28 +373,30 @@ if __name__ == "__main__":
     # print(f"共花费时间{end_time - start_time}")
 
     #################### 对context_relevance指标进行计算 ############################
-    # input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
-    # model_name = 'qwen3-max-preview'
-    # output_excel = f"../output/context_relevance_metric_to_history_{model_name}_version1.xlsx"
-    # # 计算并存储context_precision参数
-    # asyncio.run(process_context_relevance_excel(input_excel, output_excel, model_name))
-    # end_time = time.time()
-    # print(f"共花费时间{end_time - start_time}")
+    input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
+    model_name = 'qwen3-max-preview'
+    output_excel = f"../output/context_relevance_metric_to_history_improve_version3.xlsx"
+    # 计算并存储context_precision参数
+    asyncio.run(process_context_relevance_excel(input_excel, output_excel, model_name))
+    end_time = time.time()
+    print(f"共花费时间{end_time - start_time}")
 
     #################### 对ground指标进行计算 ############################
     # input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
+    # input_excel = "../history_record/类别与对应问题_with_history_with_top5_qwen3-4B.xlsx"
     # model_name = 'qwen3-max-preview'
-    # output_excel = f"../output/Groundedness_metric_{model_name}_version2.xlsx"
+    # output_excel = f"../output/Groundedness_metric_{model_name}_qwen3-4B_version1.xlsx"
     # # 计算并存储Groundedness参数
     # asyncio.run(process_groundedness_excel(input_excel, output_excel, model_name))
     # end_time = time.time()
     # print(f"共花费时间{end_time - start_time}")
 
     #################### 对answer_relevancy指标进行计算 ############################
-    input_excel = "../history_record/类别与对应问题_with_history_with_top5_version1.xlsx"
-    model_name = 'qwen3-max-preview'
-    output_excel = f"../output/answer_relevance_metric_{model_name}_version3.xlsx"
-    # 计算并存储Groundedness参数
-    asyncio.run(process_answer_relevance_excel(input_excel, output_excel, model_name))
-    end_time = time.time()
-    print(f"共花费时间{end_time - start_time}")
+    # input_excel = "../history_record/类别与对应问题_with_history_with_top5_qwen3-4B.xlsx"
+    # model_name = 'qwen3-max-preview'
+    # output_excel = f"../output/answer_relevance_metric_{model_name}_qwen3-4B_version2.xlsx"
+    # # 计算并存储Groundedness参数
+    # asyncio.run(process_answer_relevance_excel(input_excel, output_excel, model_name))
+    # end_time = time.time()
+    # print(f"共花费时间{end_time - start_time}")
+
